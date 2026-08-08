@@ -8980,3 +8980,69 @@ UNIX_ONLY_TEST(SkParagraph_ICU4X_EmojiRuns, reporter) {
     SkUnicode_Emoji(SkUnicodes::ICU4X::Make(), reporter);
 }
 #endif
+
+UNIX_ONLY_TEST(SkParagraph_LineTerminatorHasNoAdvance, reporter) {
+    sk_sp<ResourceFontCollection> fontCollection = sk_make_sp<ResourceFontCollection>();
+    SKIP_IF_FONTS_NOT_FOUND(reporter, fontCollection)
+
+    const SkScalar kWidth = 200;
+    auto layout = [&](TextDirection direction, const char* family, std::u16string text) {
+        ParagraphStyle paragraph_style;
+        paragraph_style.setTextDirection(direction);
+        paragraph_style.setTextAlign(direction == TextDirection::kRtl ? TextAlign::kRight
+                                                                      : TextAlign::kLeft);
+        TextStyle text_style;
+        text_style.setFontFamilies({SkString(family)});
+        text_style.setFontSize(10);
+        text_style.setColor(SK_ColorBLACK);
+        ParagraphBuilderImpl builder(paragraph_style, fontCollection, get_unicode());
+        builder.pushStyle(text_style);
+        builder.addText(text);
+        builder.pop();
+        auto paragraph = builder.Build();
+        paragraph->layout(kWidth);
+        return paragraph;
+    };
+
+    auto rectAt = [&](Paragraph* paragraph, size_t index) {
+        auto rects = paragraph->getRectsForRange(index, index + 1,
+                                                 RectHeightStyle::kTight, RectWidthStyle::kTight);
+        REPORTER_ASSERT(reporter, rects.size() == 1);
+        return rects.empty() ? SkRect::MakeEmpty() : rects[0].rect;
+    };
+
+    {
+        // Right to left, line ending in a space. The terminator belongs at the trailing edge of
+        // that space - to its left - not a .notdef advance further out. Ahem advances every glyph
+        // by one em, so at fontSize 10 the error is exactly 10.
+        auto paragraph = layout(TextDirection::kRtl, "Ahem", u"‮abc \nghi");
+        auto space = rectAt(paragraph.get(), 4);
+        auto terminator = rectAt(paragraph.get(), 5);
+        REPORTER_ASSERT(reporter, SkScalarNearlyEqual(terminator.width(), 0.0f));
+        REPORTER_ASSERT(reporter, SkScalarNearlyEqual(terminator.fLeft, space.fLeft),
+                        "terminator at %f, trailing space's trailing edge at %f",
+                        terminator.fLeft, space.fLeft);
+    }
+
+    {
+        // Right to left with no trailing space, in a script whose terminator shares a run with the
+        // text: the phantom advance displaces the glyphs themselves, reporting the first one
+        // outside the paragraph it was laid out in.
+        auto paragraph = layout(TextDirection::kRtl, "Noto Naskh Arabic", u"سلام\nحال");
+        auto first = rectAt(paragraph.get(), 0);
+        REPORTER_ASSERT(reporter, first.fRight <= kWidth,
+                        "first glyph reported at %f..%f, outside the %f wide paragraph",
+                        first.fLeft, first.fRight, kWidth);
+    }
+
+    {
+        // Left to right control, correct with and without the fix: there the phantom sits past the
+        // end of the line, where it displaces nothing.
+        auto paragraph = layout(TextDirection::kLtr, "Ahem", u"abc \nghi");
+        auto space = rectAt(paragraph.get(), 3);
+        auto terminator = rectAt(paragraph.get(), 4);
+        REPORTER_ASSERT(reporter, SkScalarNearlyEqual(terminator.fLeft, space.fRight),
+                        "terminator at %f, trailing space's trailing edge at %f",
+                        terminator.fLeft, space.fRight);
+    }
+}

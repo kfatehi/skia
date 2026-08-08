@@ -14,9 +14,43 @@ using namespace skia_private;
 namespace skia {
 namespace textlayout {
 
+// A line terminator has no visual extent, but HarfBuzz has no reason to know that: the fonts we
+// shape with have no glyph for it, so it comes back as .notdef (glyph 0) carrying that glyph's
+// advance. Left to right the phantom lands past the end of the line, where nothing reads it; right
+// to left it displaces the whole line's content and misplaces the caret at the line's end.
+// Zero it here, at shaping time. The cluster width cannot be used for this: the rects reported by
+// getRectsForRange come from the run's glyph positions, so those are what has to be corrected.
+void OneLineShaper::zeroOutLineTerminatorAdvances() {
+    Run& run = *fCurrentRun;
+    const bool ltr = run.leftToRight();
+    SkScalar shift = 0;
+
+    for (size_t glyph = 0; glyph < run.size(); ++glyph) {
+        const SkScalar advance = run.fPositions[glyph + 1].fX - run.fPositions[glyph].fX;
+        run.fPositions[glyph].fX -= shift;
+
+        // Glyphs are in visual order, so right to left a glyph's text ends where the previous
+        // glyph's text began; the first glyph runs to the end of the shaped range.
+        const size_t textEnd = fCurrentText.start + (ltr
+                ? run.fClusterIndexes[glyph + 1]
+                : (glyph == 0 ? run.fUtf8Range.end() : run.fClusterIndexes[glyph - 1]));
+
+        // A hard break is flagged on the code unit that follows it - the same test Cluster uses.
+        if (fParagraph->codeUnitHasProperty(textEnd,
+                                            SkUnicode::CodeUnitFlags::kHardLineBreakBefore)) {
+            shift += advance;
+        }
+    }
+
+    run.fPositions[run.size()].fX -= shift;
+    run.fAdvance.fX -= shift;
+}
+
 void OneLineShaper::commitRunBuffer(const RunInfo&) {
 
     fCurrentRun->commit();
+
+    this->zeroOutLineTerminatorAdvances();
 
     auto oldUnresolvedCount = fUnresolvedBlocks.size();
 /*

@@ -111,6 +111,7 @@ private:
     void sortOutGlyphs(std::function<void(GlyphRange)>&& sortOutUnresolvedBLock);
     ClusterRange normalizeTextRange(GlyphRange glyphRange);
     void fillGaps(size_t);
+    void zeroOutLineTerminatorAdvances();
 
     ParagraphImpl* fParagraph;
     TextRange fCurrentText;

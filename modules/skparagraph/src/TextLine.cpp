@@ -1485,7 +1485,18 @@ PositionWithAffinity TextLine::getGlyphPositionAtCoordinate(SkScalar dx) {
                         result = { SkToS32(utf16Index), kDownstream};
                         keepLooking = false;
                     } else {
-                        result = { SkToS32(utf16Index + 1), kUpstream};
+                        // `context.pos` is the visually first glyph of an RTL run, which is
+                        // the line's LAST cluster. When the line ends in a hard break that
+                        // cluster is the terminator itself, and stepping one past it returns
+                        // the first offset of the NEXT line -- a position that cannot be
+                        // drawn on this line at any affinity. The LTR path never gets here
+                        // because measureTextInsideOneRun drops a hard break from the far
+                        // end of the clip context, a test that (after its std::swap) can
+                        // never see the terminator in an RTL run.
+                        const Cluster& lastCluster = fOwner->cluster(
+                                fOwner->clusterIndex(context.run->globalClusterIndex(context.pos)));
+                        const bool skipTerminator = lastCluster.isHardBreak();
+                        result = { SkToS32(utf16Index + (skipTerminator ? 0 : 1)), kUpstream};
                         // If we haven't reached the end of the run we need to keep looking
                         keepLooking = context.pos != 0;
                     }

@@ -8980,3 +8980,100 @@ UNIX_ONLY_TEST(SkParagraph_ICU4X_EmojiRuns, reporter) {
     SkUnicode_Emoji(SkUnicodes::ICU4X::Make(), reporter);
 }
 #endif
+
+// A tap in the empty region of a line answers with a position on that line. In a right to left
+// paragraph a line ended by a hard break answers with the first offset of the NEXT line instead,
+// which no affinity can draw on the line that was tapped.
+//
+// The branch below reads the visually first glyph of the run under the tap, which in an RTL run is
+// the line's logically last cluster, and steps one further into the text. That is right while the
+// last cluster is text - it names the line's own text end - and wrong the moment the last cluster
+// is the line terminator. The left to right path never gets there: measureTextInsideOneRun drops a
+// hard break from the far end of the clip context, but it tests for it after swapping the ends, so
+// in an RTL run it inspects the logically first cluster and never sees the terminator.
+UNIX_ONLY_TEST(SkParagraph_RtlHardBreakEmptyRegionHitTest, reporter) {
+    sk_sp<ResourceFontCollection> fontCollection = sk_make_sp<ResourceFontCollection>();
+    SKIP_IF_FONTS_NOT_FOUND(reporter, fontCollection)
+
+    const SkScalar kWidth = 200;
+
+    auto layout = [&](TextDirection direction, const char* family, std::u16string text) {
+        ParagraphStyle paragraph_style;
+        paragraph_style.setTextDirection(direction);
+        paragraph_style.setTextAlign(direction == TextDirection::kRtl ? TextAlign::kRight
+                                                                      : TextAlign::kLeft);
+        TextStyle text_style;
+        text_style.setFontFamilies({SkString(family)});
+        text_style.setFontSize(10);
+        text_style.setColor(SK_ColorBLACK);
+        ParagraphBuilderImpl builder(paragraph_style, fontCollection, get_unicode());
+        builder.pushStyle(text_style);
+        builder.addText(text);
+        builder.pop();
+        auto paragraph = builder.Build();
+        paragraph->layout(kWidth);
+        return paragraph;
+    };
+
+    // Where a tap lands on the first line, and how wide that line's empty region is.
+    auto tapFirstLine = [&](Paragraph* paragraph, SkScalar dx) {
+        std::vector<LineMetrics> metrics;
+        paragraph->getLineMetrics(metrics);
+        REPORTER_ASSERT(reporter, !metrics.empty());
+        return paragraph->getGlyphPositionAtCoordinate(dx, metrics[0].fBaseline * 0.5f);
+    };
+
+    {
+        // Right to left, first line ended by a hard break. Ahem advances every glyph by one em, so
+        // "abcd" is 40 wide in a 200 wide paragraph aligned right and everything left of x = 160 is
+        // that line's empty region. The terminator is offset 4; offset 5 is the next line.
+        auto paragraph = layout(TextDirection::kRtl, "Ahem", u"abcd\nghij");
+        auto pos = tapFirstLine(paragraph.get(), 20);
+        REPORTER_ASSERT(reporter, pos.position == 4,
+                        "tap in the first line's empty region answered %d; that line ends at its "
+                        "terminator, offset 4, and offset 5 is the second line",
+                        pos.position);
+    }
+
+    {
+        // The same shape in a script that is right to left by itself rather than by the paragraph.
+        auto paragraph = layout(TextDirection::kRtl, "Noto Naskh Arabic", u"سلام\nحال");
+        auto pos = tapFirstLine(paragraph.get(), 5);
+        REPORTER_ASSERT(reporter, pos.position == 4,
+                        "tap in the first line's empty region answered %d, expected the "
+                        "terminator's own offset 4",
+                        pos.position);
+    }
+
+    {
+        // Right to left with no terminator: the line's last cluster is text, so stepping one past
+        // it names that line's own text end and is correct. This is the same branch as the two
+        // cases above and it must keep answering 4.
+        auto paragraph = layout(TextDirection::kRtl, "Noto Naskh Arabic", u"سلام");
+        auto pos = tapFirstLine(paragraph.get(), 5);
+        REPORTER_ASSERT(reporter, pos.position == 4,
+                        "tap in the empty region of a line with no terminator answered %d, "
+                        "expected that line's text end, offset 4",
+                        pos.position);
+    }
+
+    {
+        // Right to left soft wrap: the first line ends at 47 and the second begins there. Upstream
+        // resolves that offset onto the first line, so it is correct and must not move.
+        auto paragraph = layout(TextDirection::kRtl, "Noto Naskh Arabic",
+                                u"سلام حال شما چطور است امروز هوا خوب است و فردا هم خوب خواهد بود");
+        auto pos = tapFirstLine(paragraph.get(), 2);
+        REPORTER_ASSERT(reporter, pos.position == 47 && pos.affinity == Affinity::kUpstream,
+                        "soft wrapped first line answered %d, expected 47 upstream", pos.position);
+    }
+
+    {
+        // Left to right control, correct with and without the fix.
+        auto paragraph = layout(TextDirection::kLtr, "Ahem", u"abcd\nghij");
+        auto pos = tapFirstLine(paragraph.get(), 180);
+        REPORTER_ASSERT(reporter, pos.position == 4,
+                        "left to right tap in the first line's empty region answered %d, expected "
+                        "the terminator's own offset 4",
+                        pos.position);
+    }
+}
